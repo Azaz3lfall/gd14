@@ -3,9 +3,9 @@
  * Commands that the server sends to devices
  */
 
-import { JT808Message } from './message.js';
-import { GPSLocation } from './gps.js';
-import { MediaInfo } from './media.js';
+import { JT808Message } from './message.mjs';
+import { GPSLocation } from './gps.mjs';
+import { MediaInfo } from './media.mjs';
 import {
   MSG_ID_MEDIA_QUERY,
   MSG_ID_MEDIA_DELETE,
@@ -13,7 +13,7 @@ import {
   MEDIA_TYPE_VIDEO,
   MEDIA_TYPE_AUDIO,
   MEDIA_TYPE_IMAGE
-} from './constants.js';
+} from './constants.mjs';
 
 export class ServerCommands {
   constructor(serverSocket, serverAddress, serverPort) {

@@ -3,7 +3,7 @@
  * Handles location reporting, querying, and batch upload
  */
 
-import { JT808Message } from './message.js';
+import { JT808Message } from './message.mjs';
 import {
   MSG_ID_LOCATION_REPORT,
   MSG_ID_LOCATION_QUERY,
@@ -14,7 +14,7 @@ import {
   ALARM_OVERSPEED,
   STATUS_ACC_ON,
   STATUS_LOCATED
-} from './constants.js';
+} from './constants.mjs';
 
 export class GPSLocation {
   constructor(data = {}) {

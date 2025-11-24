@@ -3,7 +3,7 @@
  * Demonstrates how to send commands to devices to query videos and request uploads
  */
 
-import JT808Server from '../src/server.js';
+import JT808Server from '../src/server.mjs';
 
 // Create and start server
 const server = new JT808Server(7611);

@@ -7,13 +7,13 @@
 const SERVER_IP = '50.30.32.171';
 const SERVER_PORT = 7611;
 
-import { JT808Message } from './src/protocol/message.js';
-import { GPSLocation } from './src/protocol/gps.js';
+import { JT808Message } from './src/protocol/message.mjs';
+import { GPSLocation } from './src/protocol/gps.mjs';
 import {
   MSG_ID_HEARTBEAT,
   MSG_ID_LOCATION_REPORT,
   MSG_ID_REGISTER
-} from './src/protocol/constants.js';
+} from './src/protocol/constants.mjs';
 
 const messageType = process.argv[2] || 'heartbeat';
 const terminalPhone = process.argv[3] || '13800138000';
@@ -72,4 +72,13 @@ const buffer = message.encode();
 
 // Output binary directly to stdout (for piping to netcat)
 process.stdout.write(buffer);
+
+// Handle EPIPE errors gracefully (when pipe closes)
+process.stdout.on('error', (err) => {
+  if (err.code !== 'EPIPE') {
+    throw err;
+  }
+  // EPIPE is normal when piping to commands that close early
+  process.exit(0);
+});
 

@@ -4,7 +4,7 @@
  * Allows sending commands to devices from command line
  */
 
-import JT808Server from './server.js';
+import JT808Server from './server.mjs';
 import readline from 'readline';
 
 const rl = readline.createInterface({

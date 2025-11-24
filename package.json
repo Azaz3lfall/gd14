@@ -5,10 +5,17 @@
   "main": "src/index.js",
   "type": "module",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node src/server.mjs",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:start:direct": "pm2 start src/server.mjs --name jtt808-server",
+    "pm2:stop": "pm2 stop jtt808-server",
+    "pm2:restart": "pm2 restart jtt808-server",
+    "pm2:logs": "pm2 logs jtt808-server",
+    "pm2:status": "pm2 status",
     "client": "node src/client.js",
     "test": "node src/test.js",
-    "cli": "node src/cli.js"
+    "cli": "node src/cli.js",
+    "cli:remote": "node src/cli-remote.js"
   },
   "keywords": [
     "jtt808",

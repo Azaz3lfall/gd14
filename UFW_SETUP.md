@@ -30,6 +30,9 @@ sudo ufw allow 7611/udp
 # Allow TCP port 7611 (optional, if you need TCP)
 sudo ufw allow 7611/tcp
 
+# Allow TCP port 7612 (HTTP API for remote CLI)
+sudo ufw allow 7612/tcp
+
 # Verify the rules were added
 sudo ufw status numbered
 
@@ -90,6 +93,9 @@ sudo ufw allow 7611/udp
 
 # Allow TCP port 7611 (also supported)
 sudo ufw allow 7611/tcp
+
+# Allow TCP port 7612 (HTTP API for remote CLI)
+sudo ufw allow 7612/tcp
 
 # Check status
 sudo ufw status

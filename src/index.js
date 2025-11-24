@@ -3,12 +3,12 @@
  * Main entry point and exports
  */
 
-export { JT808Message } from './protocol/message.js';
-export { GPSLocation } from './protocol/gps.js';
-export { MediaInfo } from './protocol/media.js';
-export { DeviceAuth } from './protocol/auth.js';
-export { ServerCommands } from './protocol/commands.js';
-export { default as JT808Server } from './server.js';
+export { JT808Message } from './protocol/message.mjs';
+export { GPSLocation } from './protocol/gps.mjs';
+export { MediaInfo } from './protocol/media.mjs';
+export { DeviceAuth } from './protocol/auth.mjs';
+export { ServerCommands } from './protocol/commands.mjs';
+export { default as JT808Server } from './server.mjs';
 export { default as JT808Client } from './client.js';
-export * from './protocol/constants.js';
+export * from './protocol/constants.mjs';
 

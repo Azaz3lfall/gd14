@@ -2,7 +2,7 @@
  * Authentication and Device Registration
  */
 
-import { JT808Message } from './message.js';
+import { JT808Message } from './message.mjs';
 import {
   MSG_ID_REGISTER,
   MSG_ID_REGISTER_RESP,
@@ -10,7 +10,7 @@ import {
   MSG_ID_HEARTBEAT_RESP,
   RESULT_SUCCESS,
   RESULT_FAILURE
-} from './constants.js';
+} from './constants.mjs';
 
 export class DeviceAuth {
   constructor() {

@@ -5,11 +5,12 @@
 
 import dgram from 'dgram';
 import net from 'net';
-import { JT808Message } from './protocol/message.js';
-import { DeviceAuth } from './protocol/auth.js';
-import { GPSLocation } from './protocol/gps.js';
-import { MediaInfo } from './protocol/media.js';
-import { ServerCommands } from './protocol/commands.js';
+import http from 'http';
+import { JT808Message } from './protocol/message.mjs';
+import { DeviceAuth } from './protocol/auth.mjs';
+import { GPSLocation } from './protocol/gps.mjs';
+import { MediaInfo } from './protocol/media.mjs';
+import { ServerCommands } from './protocol/commands.mjs';
 import {
   MSG_ID_REGISTER,
   MSG_ID_HEARTBEAT,
@@ -18,30 +19,46 @@ import {
   MSG_ID_LOCATION_BATCH,
   MSG_ID_MEDIA_UPLOAD,
   MSG_ID_MEDIA_QUERY,
+  MSG_ID_MEDIA_QUERY_RESP,
   MSG_ID_MEDIA_DELETE,
   MSG_ID_VIDEO_UPLOAD,
   MSG_ID_AUDIO_UPLOAD,
   MSG_ID_IMAGE_UPLOAD,
   RESULT_SUCCESS,
   RESULT_FAILURE
-} from './protocol/constants.js';
+} from './protocol/constants.mjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { URL } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Logging helper for PM2 - ensures logs are visible
+function log(...args) {
+  const msg = args.map(arg => typeof arg === 'object' ? JSON.stringify(arg, null, 2) : String(arg)).join(' ') + '\n';
+  // Write to stderr for PM2 - PM2 captures stderr better
+  process.stderr.write(msg);
+  // Also write to stdout if TTY
+  if (process.stdout.isTTY) {
+    process.stdout.write(msg);
+  }
+}
+
 class JT808Server {
-  constructor(port = 7611) {
+  constructor(port = 7611, apiPort = 7612) {
     this.port = port;
+    this.apiPort = apiPort;
     this.udpServer = dgram.createSocket('udp4');
     this.tcpServer = net.createServer();
+    this.apiServer = null;
     this.auth = new DeviceAuth();
     this.messageSerialNumber = 0;
     this.mediaStoragePath = path.join(__dirname, '../media');
     this.deviceAddresses = new Map(); // phone -> {address, port, protocol}
     this.tcpConnections = new Map(); // socket -> {phone, address, port}
+    this.deviceResponses = new Map(); // phone -> [{type, data, timestamp}]
     
     // Create media storage directory
     if (!fs.existsSync(this.mediaStoragePath)) {
@@ -53,35 +70,36 @@ class JT808Server {
 
     this.setupUDPHandlers();
     this.setupTCPHandlers();
+    this.setupAPI();
   }
 
   setupUDPHandlers() {
     this.udpServer.on('message', (msg, rinfo) => {
       // Log raw packet for debugging - ALWAYS log, even before decode
-      console.log(`\n[UDP PACKET] ${new Date().toISOString()}`);
-      console.log(`  Protocol: UDP`);
-      console.log(`  From: ${rinfo.address}:${rinfo.port}`);
-      console.log(`  Size: ${msg.length} bytes`);
-      console.log(`  Hex: ${msg.toString('hex')}`);
-      console.log(`  First byte: 0x${msg[0].toString(16)}, Last byte: 0x${msg[msg.length-1].toString(16)}`);
+      log(`\n[UDP PACKET] ${new Date().toISOString()}`);
+      log(`  Protocol: UDP`);
+      log(`  From: ${rinfo.address}:${rinfo.port}`);
+      log(`  Size: ${msg.length} bytes`);
+      log(`  Hex: ${msg.toString('hex')}`);
+      log(`  First byte: 0x${msg[0].toString(16)}, Last byte: 0x${msg[msg.length-1].toString(16)}`);
       
       this.handleMessage(msg, rinfo, 'UDP');
     });
 
     this.udpServer.on('error', (err) => {
-      console.error('[UDP] Server error:', err);
+      log(`[UDP] Server error: ${err}`);
     });
 
     this.udpServer.on('listening', () => {
       const address = this.udpServer.address();
-      console.log(`[UDP] JT/T 808 Server listening on ${address.address}:${address.port}`);
+      log(`[UDP] JT/T 808 Server listening on ${address.address}:${address.port}`);
     });
   }
 
   setupTCPHandlers() {
     this.tcpServer.on('connection', (socket) => {
       const clientInfo = `${socket.remoteAddress}:${socket.remotePort}`;
-      console.log(`\n[TCP] New connection from ${clientInfo}`);
+      log(`\n[TCP] New connection from ${clientInfo}`);
       
       let buffer = Buffer.alloc(0);
       
@@ -114,12 +132,12 @@ class JT808Server {
           buffer = buffer.slice(endIdx + 1);
           
           // Log raw packet
-          console.log(`\n[TCP PACKET] ${new Date().toISOString()}`);
-          console.log(`  Protocol: TCP`);
-          console.log(`  From: ${clientInfo}`);
-          console.log(`  Size: ${message.length} bytes`);
-          console.log(`  Hex: ${message.toString('hex')}`);
-          console.log(`  First byte: 0x${message[0].toString(16)}, Last byte: 0x${message[message.length-1].toString(16)}`);
+          log(`\n[TCP PACKET] ${new Date().toISOString()}`);
+          log(`  Protocol: TCP`);
+          log(`  From: ${clientInfo}`);
+          log(`  Size: ${message.length} bytes`);
+          log(`  Hex: ${message.toString('hex')}`);
+          log(`  First byte: 0x${message[0].toString(16)}, Last byte: 0x${message[message.length-1].toString(16)}`);
           
           // Handle message
           this.handleMessage(message, {
@@ -131,11 +149,11 @@ class JT808Server {
       });
       
       socket.on('error', (err) => {
-        console.error(`[TCP] Socket error from ${clientInfo}:`, err);
+        log(`[TCP] Socket error from ${clientInfo}: ${err}`);
       });
       
       socket.on('close', () => {
-        console.log(`[TCP] Connection closed: ${clientInfo}`);
+        log(`[TCP] Connection closed: ${clientInfo}`);
         this.tcpConnections.delete(socket);
       });
       
@@ -147,21 +165,21 @@ class JT808Server {
     });
     
     this.tcpServer.on('error', (err) => {
-      console.error('[TCP] Server error:', err);
+      log(`[TCP] Server error: ${err}`);
     });
     
     this.tcpServer.on('listening', () => {
       const address = this.tcpServer.address();
-      console.log(`[TCP] JT/T 808 Server listening on ${address.address}:${address.port}`);
+      log(`[TCP] JT/T 808 Server listening on ${address.address}:${address.port}`);
     });
   }
 
   async handleMessage(buffer, rinfo, protocol = 'UDP') {
     try {
       // Decode message
-      console.log(`[DEBUG] Attempting to decode ${buffer.length} bytes (${protocol})...`);
+      log(`[DEBUG] Attempting to decode ${buffer.length} bytes (${protocol})...`);
       const message = JT808Message.decode(buffer);
-      console.log(`[DEBUG] Successfully decoded message ID: 0x${message.messageId.toString(16)} (${protocol})`);
+      log(`[DEBUG] Successfully decoded message ID: 0x${message.messageId.toString(16)} (${protocol})`);
       
       // Register/update device address for sending commands
       this.deviceAddresses.set(message.terminalPhone, {
@@ -182,11 +200,11 @@ class JT808Server {
         }
       }
       
-      console.log(`[${new Date().toISOString()}] Received message from ${message.terminalPhone}:`);
-      console.log(`  Protocol: ${protocol}`);
-      console.log(`  Message ID: 0x${message.messageId.toString(16).padStart(4, '0')}`);
-      console.log(`  Serial: ${message.messageSerialNumber}`);
-      console.log(`  From: ${rinfo.address}:${rinfo.port}`);
+      log(`[${new Date().toISOString()}] Received message from ${message.terminalPhone}:`);
+      log(`  Protocol: ${protocol}`);
+      log(`  Message ID: 0x${message.messageId.toString(16).padStart(4, '0')}`);
+      log(`  Serial: ${message.messageSerialNumber}`);
+      log(`  From: ${rinfo.address}:${rinfo.port}`);
 
       let response = null;
 
@@ -195,13 +213,13 @@ class JT808Server {
         case MSG_ID_REGISTER:
           response = this.auth.handleRegister(message);
           if (response) {
-            console.log(`  Device registered: ${message.terminalPhone}`);
+            log(`  Device registered: ${message.terminalPhone}`);
           }
           break;
 
         case MSG_ID_HEARTBEAT:
           response = this.auth.handleHeartbeat(message);
-          console.log(`  Heartbeat from: ${message.terminalPhone}`);
+          log(`  Heartbeat from: ${message.terminalPhone}`);
           break;
 
         case MSG_ID_LOCATION_REPORT:
@@ -227,12 +245,16 @@ class JT808Server {
           response = await this.handleMediaQuery(message);
           break;
 
+        case MSG_ID_MEDIA_QUERY_RESP:
+          await this.handleMediaQueryResponse(message);
+          break;
+
         case MSG_ID_MEDIA_DELETE:
           response = await this.handleMediaDelete(message);
           break;
 
         default:
-          console.log(`  Unknown message ID: 0x${message.messageId.toString(16)}`);
+          log(`  Unknown message ID: 0x${message.messageId.toString(16)}`);
           break;
       }
 
@@ -242,34 +264,35 @@ class JT808Server {
         
         if (protocol === 'UDP') {
           this.udpServer.send(responseBuffer, rinfo.port, rinfo.address, (err) => {
-            if (err) {
-              console.error(`[UDP] Error sending response:`, err);
-            } else {
-              console.log(`[UDP] Response sent to ${rinfo.address}:${rinfo.port}`);
-            }
+        if (err) {
+          log(`[UDP] Error sending response: ${err}`);
+        } else {
+          log(`[UDP] Response sent to ${rinfo.address}:${rinfo.port}`);
+        }
           });
         } else if (protocol === 'TCP' && rinfo.socket) {
           rinfo.socket.write(responseBuffer, (err) => {
             if (err) {
-              console.error(`[TCP] Error sending response:`, err);
+              log(`[TCP] Error sending response: ${err}`);
             } else {
-              console.log(`[TCP] Response sent to ${rinfo.address}:${rinfo.port}`);
+              log(`[TCP] Response sent to ${rinfo.address}:${rinfo.port}`);
             }
           });
         }
       }
     } catch (error) {
-      console.error('Error handling message:', error);
+      log(`Error handling message: ${error.message}`);
+      log(`Stack: ${error.stack}`);
     }
   }
 
   async handleLocationReport(message) {
     const location = GPSLocation.decode(message.messageBody);
-    console.log(`  Location Report:`);
-    console.log(`    Lat: ${location.latitude}, Lon: ${location.longitude}`);
-    console.log(`    Speed: ${location.speed / 10} km/h`);
-    console.log(`    Altitude: ${location.altitude} m`);
-    console.log(`    Time: ${location.time.toISOString()}`);
+    log(`  Location Report:`);
+    log(`    Lat: ${location.latitude}, Lon: ${location.longitude}`);
+    log(`    Speed: ${location.speed / 10} km/h`);
+    log(`    Altitude: ${location.altitude} m`);
+    log(`    Time: ${location.time.toISOString()}`);
 
     // Store location data (in production, save to database)
     // For now, just acknowledge
@@ -319,9 +342,9 @@ class JT808Server {
       }
     }
 
-    console.log(`  Location Batch: ${locations.length} locations`);
+    log(`  Location Batch: ${locations.length} locations`);
     locations.forEach((loc, idx) => {
-      console.log(`    [${idx + 1}] Lat: ${loc.latitude}, Lon: ${loc.longitude}`);
+      log(`    [${idx + 1}] Lat: ${loc.latitude}, Lon: ${loc.longitude}`);
     });
 
     // Acknowledge
@@ -337,11 +360,11 @@ class JT808Server {
   async handleMediaUpload(message) {
     const mediaInfo = MediaInfo.decodeUploadBody(message.messageBody);
     
-    console.log(`  Media Upload:`);
-    console.log(`    ID: ${mediaInfo.mediaId}`);
-    console.log(`    Type: ${mediaInfo.mediaType === 0 ? 'Image' : mediaInfo.mediaType === 1 ? 'Audio' : 'Video'}`);
-    console.log(`    Size: ${mediaInfo.size} bytes`);
-    console.log(`    Channel: ${mediaInfo.channelId}`);
+    log(`  Media Upload:`);
+    log(`    ID: ${mediaInfo.mediaId}`);
+    log(`    Type: ${mediaInfo.mediaType === 0 ? 'Image' : mediaInfo.mediaType === 1 ? 'Audio' : 'Video'}`);
+    log(`    Size: ${mediaInfo.size} bytes`);
+    log(`    Channel: ${mediaInfo.channelId}`);
 
     // Save media file
     if (mediaInfo.data) {
@@ -350,7 +373,7 @@ class JT808Server {
       const filepath = path.join(this.mediaStoragePath, filename);
       
       fs.writeFileSync(filepath, mediaInfo.data);
-      console.log(`    Saved to: ${filepath}`);
+      log(`    Saved to: ${filepath}`);
     }
 
     return MediaInfo.createMediaUploadResponse(
@@ -370,9 +393,9 @@ class JT808Server {
     const startTime = GPSLocation.decodeTime(body.slice(2, 8));
     const endTime = GPSLocation.decodeTime(body.slice(8, 14));
 
-    console.log(`  Media Query:`);
-    console.log(`    Type: ${mediaType}, Channel: ${channelId}`);
-    console.log(`    Time Range: ${startTime.toISOString()} - ${endTime.toISOString()}`);
+    log(`  Media Query:`);
+    log(`    Type: ${mediaType}, Channel: ${channelId}`);
+    log(`    Time Range: ${startTime.toISOString()} - ${endTime.toISOString()}`);
 
     // In production, query from database
     // For demo, return empty list
@@ -385,6 +408,58 @@ class JT808Server {
     );
   }
 
+  async handleMediaQueryResponse(message) {
+    const body = message.messageBody;
+    if (!body || body.length < 2) {
+      log(`  Media Query Response: Invalid body`);
+      return;
+    }
+
+    const count = body.readUInt16BE(0);
+    const mediaList = [];
+    
+    let offset = 2;
+    for (let i = 0; i < count && offset + 13 <= body.length; i++) {
+      const mediaId = body.readUInt32BE(offset);
+      const mediaType = body[offset + 4];
+      const channelId = body[offset + 5];
+      const eventCode = body[offset + 6];
+      const time = GPSLocation.decodeTime(body.slice(offset + 7, offset + 13));
+      
+      mediaList.push({
+        mediaId: mediaId,
+        mediaType: mediaType,
+        channelId: channelId,
+        eventCode: eventCode,
+        time: time
+      });
+      
+      offset += 13;
+    }
+
+    log(`  Media Query Response from ${message.terminalPhone}:`);
+    log(`    Found ${mediaList.length} media item(s)`);
+    mediaList.forEach((media, idx) => {
+      const typeStr = media.mediaType === 0 ? 'Image' : media.mediaType === 1 ? 'Audio' : 'Video';
+      log(`    [${idx + 1}] ID: ${media.mediaId}, Type: ${typeStr}, Channel: ${media.channelId}, Time: ${media.time.toISOString()}`);
+    });
+
+    // Store response for API access
+    if (!this.deviceResponses.has(message.terminalPhone)) {
+      this.deviceResponses.set(message.terminalPhone, []);
+    }
+    const responses = this.deviceResponses.get(message.terminalPhone);
+    responses.push({
+      type: 'media_query',
+      data: mediaList,
+      timestamp: new Date()
+    });
+    // Keep only last 100 responses per device
+    if (responses.length > 100) {
+      responses.shift();
+    }
+  }
+
   async handleMediaDelete(message) {
     const body = message.messageBody;
     const count = body.readUInt16BE(0);
@@ -394,7 +469,7 @@ class JT808Server {
       mediaIds.push(body.readUInt32BE(2 + i * 4));
     }
 
-    console.log(`  Media Delete: ${mediaIds.length} items`);
+    log(`  Media Delete: ${mediaIds.length} items`);
 
     // Delete files
     const results = mediaIds.map(mediaId => {
@@ -425,14 +500,25 @@ class JT808Server {
     
     // Start TCP server
     this.tcpServer.listen(this.port, '0.0.0.0', () => {
-      console.log(`\nJT/T 808 Server ready - Listening on TCP and UDP port ${this.port}`);
-      console.log('Waiting for messages...\n');
+      log(`\nJT/T 808 Server ready - Listening on TCP and UDP port ${this.port}`);
+      log('Waiting for messages...\n');
     });
+
+    // Start API server
+    if (this.apiServer) {
+      this.apiServer.listen(this.apiPort, '0.0.0.0', () => {
+        log(`[API] HTTP API server listening on 0.0.0.0:${this.apiPort}`);
+        log(`[API] Endpoints: http://0.0.0.0:${this.apiPort}/api/devices`);
+      });
+    }
   }
 
   stop() {
     this.udpServer.close();
     this.tcpServer.close();
+    if (this.apiServer) {
+      this.apiServer.close();
+    }
   }
 
   /**
@@ -492,16 +578,146 @@ class JT808Server {
   getRegisteredDevices() {
     return Array.from(this.deviceAddresses.keys());
   }
+
+  /**
+   * Get detailed device information
+   * @returns {Array} Array of device objects with phone, address, port, protocol
+   */
+  getDeviceDetails() {
+    const devices = [];
+    for (const [phone, info] of this.deviceAddresses.entries()) {
+      devices.push({
+        phone: phone,
+        address: info.address,
+        port: info.port,
+        protocol: info.protocol
+      });
+    }
+    return devices;
+  }
+
+  /**
+   * Setup HTTP API for remote CLI access
+   */
+  setupAPI() {
+    this.apiServer = http.createServer((req, res) => {
+      // Enable CORS
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Content-Type', 'application/json');
+
+      if (req.method === 'OPTIONS') {
+        res.writeHead(200);
+        res.end();
+        return;
+      }
+
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      const pathname = url.pathname;
+
+      try {
+        if (pathname === '/api/devices' && req.method === 'GET') {
+          // Get all devices
+          const devices = this.getDeviceDetails();
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, devices: devices }));
+        } else if (pathname === '/api/device' && req.method === 'GET') {
+          // Get specific device
+          const phone = url.searchParams.get('phone');
+          if (!phone) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ success: false, error: 'Phone parameter required' }));
+            return;
+          }
+          const device = this.deviceAddresses.get(phone);
+          if (!device) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, error: 'Device not found' }));
+            return;
+          }
+          res.writeHead(200);
+          res.end(JSON.stringify({
+            success: true,
+            device: {
+              phone: phone,
+              address: device.address,
+              port: device.port,
+              protocol: device.protocol
+            }
+          }));
+        } else if (pathname === '/api/responses' && req.method === 'GET') {
+          // Get device responses
+          const phone = url.searchParams.get('phone');
+          if (phone) {
+            // Get responses for specific device
+            const responses = this.deviceResponses.get(phone) || [];
+            res.writeHead(200);
+            res.end(JSON.stringify({ success: true, phone: phone, responses: responses }));
+          } else {
+            // Get all responses
+            const allResponses = {};
+            for (const [phone, responses] of this.deviceResponses.entries()) {
+              allResponses[phone] = responses;
+            }
+            res.writeHead(200);
+            res.end(JSON.stringify({ success: true, responses: allResponses }));
+          }
+        } else if (pathname === '/api/media' && req.method === 'GET') {
+          // Get media list for device (latest media query response)
+          const phone = url.searchParams.get('phone');
+          if (!phone) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ success: false, error: 'Phone parameter required' }));
+            return;
+          }
+          const responses = this.deviceResponses.get(phone) || [];
+          const mediaResponse = responses.filter(r => r.type === 'media_query').pop();
+          if (!mediaResponse) {
+            res.writeHead(404);
+            res.end(JSON.stringify({ success: false, error: 'No media query response found' }));
+            return;
+          }
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone: phone, media: mediaResponse.data, timestamp: mediaResponse.timestamp }));
+        } else if (pathname === '/api/health' && req.method === 'GET') {
+          // Health check
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, status: 'running', port: this.port }));
+        } else {
+          res.writeHead(404);
+          res.end(JSON.stringify({ success: false, error: 'Not found' }));
+        }
+      } catch (error) {
+        res.writeHead(500);
+        res.end(JSON.stringify({ success: false, error: error.message }));
+      }
+    });
+
+    this.apiServer.on('error', (err) => {
+      log(`[API] Server error: ${err}`);
+    });
+  }
 }
 
-// Start server if run directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Start server if run directly (check if this is main module)
+const isMainModule = process.argv[1] && 
+                     (import.meta.url === `file://${process.argv[1]}` || 
+                      import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/')));
+
+if (isMainModule) {
   const server = new JT808Server(7611);
   server.start();
 
   // Graceful shutdown
   process.on('SIGINT', () => {
-    console.log('\nShutting down server...');
+    log('\nShutting down server...');
+    server.stop();
+    process.exit(0);
+  });
+
+  process.on('SIGTERM', () => {
+    log('\nShutting down server (SIGTERM)...');
     server.stop();
     process.exit(0);
   });

@@ -3,8 +3,8 @@
  * Handles video, audio, and image uploads and queries
  */
 
-import { JT808Message } from './message.js';
-import { GPSLocation } from './gps.js';
+import { JT808Message } from './message.mjs';
+import { GPSLocation } from './gps.mjs';
 import {
   MSG_ID_MEDIA_UPLOAD,
   MSG_ID_MEDIA_UPLOAD_RESP,
@@ -20,7 +20,7 @@ import {
   MEDIA_TYPE_VIDEO,
   RESULT_SUCCESS,
   RESULT_FAILURE
-} from './constants.js';
+} from './constants.mjs';
 
 export class MediaInfo {
   constructor(data = {}) {

@@ -4,10 +4,10 @@
  */
 
 import dgram from 'dgram';
-import { JT808Message } from './protocol/message.js';
-import { DeviceAuth } from './protocol/auth.js';
-import { GPSLocation } from './protocol/gps.js';
-import { MediaInfo } from './protocol/media.js';
+import { JT808Message } from './protocol/message.mjs';
+import { DeviceAuth } from './protocol/auth.mjs';
+import { GPSLocation } from './protocol/gps.mjs';
+import { MediaInfo } from './protocol/media.mjs';
 import {
   MSG_ID_REGISTER,
   MSG_ID_HEARTBEAT,
@@ -24,7 +24,7 @@ import {
   MEDIA_TYPE_VIDEO,
   STATUS_ACC_ON,
   STATUS_LOCATED
-} from './protocol/constants.js';
+} from './protocol/constants.mjs';
 import fs from 'fs';
 
 class JT808Client {
