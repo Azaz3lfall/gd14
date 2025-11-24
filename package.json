@@ -1,0 +1,25 @@
+{
+  "name": "jtt808-protocol",
+  "version": "1.0.0",
+  "description": "JT/T 808 Protocol Implementation with GPS and Media Features",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "client": "node src/client.js",
+    "test": "node src/test.js",
+    "cli": "node src/cli.js"
+  },
+  "keywords": [
+    "jtt808",
+    "gps",
+    "tracking",
+    "protocol"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "crypto": "^1.0.1"
+  }
+}
+
