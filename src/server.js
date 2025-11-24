@@ -4,6 +4,7 @@
  */
 
 import dgram from 'dgram';
+import net from 'net';
 import { JT808Message } from './protocol/message.js';
 import { DeviceAuth } from './protocol/auth.js';
 import { GPSLocation } from './protocol/gps.js';
@@ -34,62 +35,155 @@ const __dirname = path.dirname(__filename);
 class JT808Server {
   constructor(port = 7611) {
     this.port = port;
-    this.server = dgram.createSocket('udp4');
+    this.udpServer = dgram.createSocket('udp4');
+    this.tcpServer = net.createServer();
     this.auth = new DeviceAuth();
     this.messageSerialNumber = 0;
     this.mediaStoragePath = path.join(__dirname, '../media');
-    this.deviceAddresses = new Map(); // phone -> {address, port}
+    this.deviceAddresses = new Map(); // phone -> {address, port, protocol}
+    this.tcpConnections = new Map(); // socket -> {phone, address, port}
     
     // Create media storage directory
     if (!fs.existsSync(this.mediaStoragePath)) {
       fs.mkdirSync(this.mediaStoragePath, { recursive: true });
     }
 
-    // Initialize command sender
-    this.commands = new ServerCommands(this.server, '0.0.0.0', this.port);
+    // Initialize command sender (UDP for now, TCP support can be added)
+    this.commands = new ServerCommands(this.udpServer, '0.0.0.0', this.port);
 
-    this.setupHandlers();
+    this.setupUDPHandlers();
+    this.setupTCPHandlers();
   }
 
-  setupHandlers() {
-    this.server.on('message', (msg, rinfo) => {
+  setupUDPHandlers() {
+    this.udpServer.on('message', (msg, rinfo) => {
       // Log raw packet for debugging - ALWAYS log, even before decode
-      console.log(`\n[RAW PACKET] ${new Date().toISOString()}`);
+      console.log(`\n[UDP PACKET] ${new Date().toISOString()}`);
+      console.log(`  Protocol: UDP`);
       console.log(`  From: ${rinfo.address}:${rinfo.port}`);
       console.log(`  Size: ${msg.length} bytes`);
       console.log(`  Hex: ${msg.toString('hex')}`);
       console.log(`  First byte: 0x${msg[0].toString(16)}, Last byte: 0x${msg[msg.length-1].toString(16)}`);
       
-      this.handleMessage(msg, rinfo);
+      this.handleMessage(msg, rinfo, 'UDP');
     });
 
-    this.server.on('error', (err) => {
-      console.error('Server error:', err);
+    this.udpServer.on('error', (err) => {
+      console.error('[UDP] Server error:', err);
     });
 
-    this.server.on('listening', () => {
-      const address = this.server.address();
-      console.log(`JT/T 808 Server listening on ${address.address}:${address.port}`);
-      console.log('Waiting for messages...');
-      console.log('Send test: node test-netcat.js heartbeat | nc -u localhost 7611\n');
+    this.udpServer.on('listening', () => {
+      const address = this.udpServer.address();
+      console.log(`[UDP] JT/T 808 Server listening on ${address.address}:${address.port}`);
     });
   }
 
-  async handleMessage(buffer, rinfo) {
+  setupTCPHandlers() {
+    this.tcpServer.on('connection', (socket) => {
+      const clientInfo = `${socket.remoteAddress}:${socket.remotePort}`;
+      console.log(`\n[TCP] New connection from ${clientInfo}`);
+      
+      let buffer = Buffer.alloc(0);
+      
+      socket.on('data', (data) => {
+        buffer = Buffer.concat([buffer, data]);
+        
+        // Try to find complete messages (JT/T 808 messages start and end with 0x7E)
+        while (buffer.length > 0) {
+          const startIdx = buffer.indexOf(0x7E);
+          if (startIdx === -1) {
+            // No start marker, clear buffer
+            buffer = Buffer.alloc(0);
+            break;
+          }
+          
+          // Remove data before start marker
+          if (startIdx > 0) {
+            buffer = buffer.slice(startIdx);
+          }
+          
+          // Find end marker
+          const endIdx = buffer.indexOf(0x7E, 1);
+          if (endIdx === -1) {
+            // Incomplete message, wait for more data
+            break;
+          }
+          
+          // Extract complete message
+          const message = buffer.slice(0, endIdx + 1);
+          buffer = buffer.slice(endIdx + 1);
+          
+          // Log raw packet
+          console.log(`\n[TCP PACKET] ${new Date().toISOString()}`);
+          console.log(`  Protocol: TCP`);
+          console.log(`  From: ${clientInfo}`);
+          console.log(`  Size: ${message.length} bytes`);
+          console.log(`  Hex: ${message.toString('hex')}`);
+          console.log(`  First byte: 0x${message[0].toString(16)}, Last byte: 0x${message[message.length-1].toString(16)}`);
+          
+          // Handle message
+          this.handleMessage(message, {
+            address: socket.remoteAddress,
+            port: socket.remotePort,
+            socket: socket
+          }, 'TCP');
+        }
+      });
+      
+      socket.on('error', (err) => {
+        console.error(`[TCP] Socket error from ${clientInfo}:`, err);
+      });
+      
+      socket.on('close', () => {
+        console.log(`[TCP] Connection closed: ${clientInfo}`);
+        this.tcpConnections.delete(socket);
+      });
+      
+      this.tcpConnections.set(socket, {
+        phone: null,
+        address: socket.remoteAddress,
+        port: socket.remotePort
+      });
+    });
+    
+    this.tcpServer.on('error', (err) => {
+      console.error('[TCP] Server error:', err);
+    });
+    
+    this.tcpServer.on('listening', () => {
+      const address = this.tcpServer.address();
+      console.log(`[TCP] JT/T 808 Server listening on ${address.address}:${address.port}`);
+    });
+  }
+
+  async handleMessage(buffer, rinfo, protocol = 'UDP') {
     try {
       // Decode message
-      console.log(`[DEBUG] Attempting to decode ${buffer.length} bytes...`);
+      console.log(`[DEBUG] Attempting to decode ${buffer.length} bytes (${protocol})...`);
       const message = JT808Message.decode(buffer);
-      console.log(`[DEBUG] Successfully decoded message ID: 0x${message.messageId.toString(16)}`);
+      console.log(`[DEBUG] Successfully decoded message ID: 0x${message.messageId.toString(16)} (${protocol})`);
       
       // Register/update device address for sending commands
       this.deviceAddresses.set(message.terminalPhone, {
         address: rinfo.address,
-        port: rinfo.port
+        port: rinfo.port,
+        protocol: protocol,
+        socket: rinfo.socket || null
       });
-      this.commands.registerDevice(message.terminalPhone, rinfo.address, rinfo.port);
+      
+      // Register for UDP commands (TCP command support can be added later)
+      if (protocol === 'UDP') {
+        this.commands.registerDevice(message.terminalPhone, rinfo.address, rinfo.port);
+      } else if (protocol === 'TCP' && rinfo.socket) {
+        // Store TCP socket for this device
+        const conn = this.tcpConnections.get(rinfo.socket);
+        if (conn) {
+          conn.phone = message.terminalPhone;
+        }
+      }
       
       console.log(`[${new Date().toISOString()}] Received message from ${message.terminalPhone}:`);
+      console.log(`  Protocol: ${protocol}`);
       console.log(`  Message ID: 0x${message.messageId.toString(16).padStart(4, '0')}`);
       console.log(`  Serial: ${message.messageSerialNumber}`);
       console.log(`  From: ${rinfo.address}:${rinfo.port}`);
@@ -145,13 +239,24 @@ class JT808Server {
       // Send response if available
       if (response) {
         const responseBuffer = response.encode();
-        this.server.send(responseBuffer, rinfo.port, rinfo.address, (err) => {
-          if (err) {
-            console.error('Error sending response:', err);
-          } else {
-            console.log(`  Response sent to ${rinfo.address}:${rinfo.port}`);
-          }
-        });
+        
+        if (protocol === 'UDP') {
+          this.udpServer.send(responseBuffer, rinfo.port, rinfo.address, (err) => {
+            if (err) {
+              console.error(`[UDP] Error sending response:`, err);
+            } else {
+              console.log(`[UDP] Response sent to ${rinfo.address}:${rinfo.port}`);
+            }
+          });
+        } else if (protocol === 'TCP' && rinfo.socket) {
+          rinfo.socket.write(responseBuffer, (err) => {
+            if (err) {
+              console.error(`[TCP] Error sending response:`, err);
+            } else {
+              console.log(`[TCP] Response sent to ${rinfo.address}:${rinfo.port}`);
+            }
+          });
+        }
       }
     } catch (error) {
       console.error('Error handling message:', error);
@@ -315,11 +420,19 @@ class JT808Server {
   }
 
   start() {
-    this.server.bind(this.port);
+    // Start UDP server
+    this.udpServer.bind(this.port, '0.0.0.0');
+    
+    // Start TCP server
+    this.tcpServer.listen(this.port, '0.0.0.0', () => {
+      console.log(`\nJT/T 808 Server ready - Listening on TCP and UDP port ${this.port}`);
+      console.log('Waiting for messages...\n');
+    });
   }
 
   stop() {
-    this.server.close();
+    this.udpServer.close();
+    this.tcpServer.close();
   }
 
   /**

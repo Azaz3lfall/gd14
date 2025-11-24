@@ -82,11 +82,14 @@ sudo ufw delete allow 7611/udp
 
 ## Recommended Setup for JT/T 808
 
-Since JT/T 808 protocol uses UDP:
+JT/T 808 protocol supports both UDP and TCP:
 
 ```bash
-# Allow UDP port 7611
+# Allow UDP port 7611 (primary protocol)
 sudo ufw allow 7611/udp
+
+# Allow TCP port 7611 (also supported)
+sudo ufw allow 7611/tcp
 
 # Check status
 sudo ufw status
