@@ -2,6 +2,22 @@
 
 The remote CLI allows you to control the JT/T 808 server from your Mac, connecting to a remote server.
 
+## ⚠️ IMPORTANT: Configure Devices First!
+
+**Before devices will automatically send location and media data, you MUST configure them using the `set-params` command:**
+
+```bash
+node src/cli-remote.js set-params
+```
+
+This enables:
+- Automatic location uploads (every 30 seconds)
+- Automatic media uploads (videos, images, audio)
+- Location batch uploads
+- Heartbeat intervals
+
+**Without this configuration, devices will NOT automatically send data to the server.**
+
 ## Setup
 
 The CLI connects to the server at `50.30.32.171:7611` (protocol) and `50.30.32.171:7612` (API) by default. You can override this with environment variables:
@@ -90,6 +106,7 @@ curl http://50.30.32.171:7612/api/devices
 | `request-video <mediaId> [channel]` | Request video upload | `request-video 12345 1` |
 | `delete-media <id1> [id2] ...` | Delete media files | `delete-media 12345 12346` |
 | `query-location` | Query device location | `query-location` |
+| `set-params` | Configure device to auto-upload data | `set-params` |
 | `register <phone> <address> <port>` | Manually register device (usually not needed) | `register 13800138000 192.168.1.100 7611` |
 | `help` | Show help | `help` |
 
@@ -188,15 +205,49 @@ node src/cli-remote.js
 # 2. List devices (fetches from server)
 > list-devices
 
-# 3. Query videos from last 7 days
+# 3. IMPORTANT: Configure device to automatically upload data
+> set-params
+# This enables automatic location and media uploads
+
+# 4. Query videos from last 7 days
 > query-videos 255 7
 
-# 4. Query location
+# 5. Wait for device to respond, then view media list
+> list-media
+
+# 6. Query location
 > query-location
 
-# 5. Check server logs for responses
+# 7. Check server logs for responses
 # (on server: pm2 logs jtt808-server)
 ```
+
+## Server Parameter Setting (IMPORTANT!)
+
+**Before devices will automatically send data, you must configure them using `set-params`:**
+
+```bash
+node src/cli-remote.js set-params
+```
+
+This command configures the device to:
+- **Upload location every 30 seconds** - Automatic GPS location reports
+- **Send heartbeat every 30 seconds** - Keep connection alive
+- **Enable media upload** - Automatically upload videos/images when available
+- **Enable location batch upload** - Upload multiple locations at once
+
+**What this does:**
+- Sets location upload interval to 30 seconds
+- Sets heartbeat interval to 30 seconds  
+- Enables automatic media upload
+- Enables location batch upload
+
+**After running `set-params`:**
+- Device will automatically send location reports every 30 seconds
+- Device will automatically upload media when available
+- Server will receive and store all data automatically
+
+**Note:** This is a one-time configuration. The device will remember these settings until changed.
 
 ## Manual Device Registration (if needed)
 

@@ -286,13 +286,64 @@ class JT808Server {
     }
   }
 
+  /**
+   * Decode alarm flags to human-readable strings
+   */
+  decodeAlarmFlags(alarm) {
+    const flags = [];
+    if (alarm & 0x0001) flags.push('Emergency');
+    if (alarm & 0x0002) flags.push('Overspeed');
+    if (alarm & 0x0004) flags.push('Fatigue');
+    if (alarm & 0x0008) flags.push('Danger');
+    if (alarm & 0x0010) flags.push('GNSS_Fault');
+    if (alarm & 0x0020) flags.push('GNSS_Antenna_Fault');
+    if (alarm & 0x0040) flags.push('Power_Undervoltage');
+    if (alarm & 0x0080) flags.push('Power_Down');
+    if (alarm & 0x0100) flags.push('LCD_Fault');
+    if (alarm & 0x0200) flags.push('TTS_Fault');
+    if (alarm & 0x0400) flags.push('Camera_Fault');
+    if (alarm & 0x0800) flags.push('IC_Card_Fault');
+    if (alarm & 0x1000) flags.push('Overspeed_Warning');
+    if (alarm & 0x2000) flags.push('Fatigue_Warning');
+    return flags.length > 0 ? flags.join(', ') : 'None';
+  }
+
+  /**
+   * Decode status flags to human-readable strings
+   */
+  decodeStatusFlags(status) {
+    const flags = [];
+    if (status & 0x0001) flags.push('ACC_ON');
+    if (status & 0x0002) flags.push('Located');
+    if (status & 0x0004) flags.push('South_Latitude');
+    if (status & 0x0008) flags.push('West_Longitude');
+    if (status & 0x0010) flags.push('Parking');
+    if (status & 0x0020) flags.push('Encrypted');
+    return flags.length > 0 ? flags.join(', ') : 'None';
+  }
+
   async handleLocationReport(message) {
     const location = GPSLocation.decode(message.messageBody);
+    
     log(`  Location Report:`);
-    log(`    Lat: ${location.latitude}, Lon: ${location.longitude}`);
-    log(`    Speed: ${location.speed / 10} km/h`);
+    log(`    Coordinates: ${location.latitude.toFixed(6)}°N, ${location.longitude.toFixed(6)}°E`);
+    log(`    Speed: ${(location.speed / 10).toFixed(1)} km/h`);
+    log(`    Heading: ${location.direction}°`);
     log(`    Altitude: ${location.altitude} m`);
     log(`    Time: ${location.time.toISOString()}`);
+    log(`    Alarm Flags: 0x${location.alarm.toString(16).padStart(8, '0')} (${this.decodeAlarmFlags(location.alarm)})`);
+    log(`    Status Flags: 0x${location.status.toString(16).padStart(8, '0')} (${this.decodeStatusFlags(location.status)})`);
+    
+    // Extended fields
+    if (location.mileage > 0) {
+      log(`    Mileage: ${location.mileage.toFixed(1)} km`);
+    }
+    if (location.fuel > 0) {
+      log(`    Fuel: ${location.fuel.toFixed(1)} L`);
+    }
+    if (location.drivingSpeed > 0) {
+      log(`    Driving Speed: ${(location.drivingSpeed / 10).toFixed(1)} km/h`);
+    }
 
     // Store location data (in production, save to database)
     // For now, just acknowledge
@@ -344,7 +395,12 @@ class JT808Server {
 
     log(`  Location Batch: ${locations.length} locations`);
     locations.forEach((loc, idx) => {
-      log(`    [${idx + 1}] Lat: ${loc.latitude}, Lon: ${loc.longitude}`);
+      log(`    [${idx + 1}] ${loc.latitude.toFixed(6)}°N, ${loc.longitude.toFixed(6)}°E`);
+      log(`        Speed: ${(loc.speed / 10).toFixed(1)} km/h, Heading: ${loc.direction}°, Alt: ${loc.altitude}m`);
+      log(`        Time: ${loc.time.toISOString()}`);
+      if (loc.alarm > 0) {
+        log(`        Alarms: ${this.decodeAlarmFlags(loc.alarm)}`);
+      }
     });
 
     // Acknowledge
@@ -569,6 +625,14 @@ class JT808Server {
    */
   queryLocation(phone) {
     return this.commands.queryLocation(phone);
+  }
+
+  /**
+   * Set server parameters for device
+   * Configures device to automatically upload location, media, etc.
+   */
+  setParameters(phone, params) {
+    return this.commands.setParameters(phone, params);
   }
 
   /**

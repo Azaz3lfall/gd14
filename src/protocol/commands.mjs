@@ -10,6 +10,7 @@ import {
   MSG_ID_MEDIA_QUERY,
   MSG_ID_MEDIA_DELETE,
   MSG_ID_LOCATION_QUERY,
+  MSG_ID_PARAM_SETTING,
   MEDIA_TYPE_VIDEO,
   MEDIA_TYPE_AUDIO,
   MEDIA_TYPE_IMAGE
@@ -174,6 +175,64 @@ export class ServerCommands {
     msg.messageBody = null; // Location query has no body
 
     this.sendCommand(phone, msg);
+    return msg.messageSerialNumber;
+  }
+
+  /**
+   * Set server parameters to configure device behavior
+   * This configures the device to automatically upload location, media, etc.
+   * @param {string} phone - Device phone number
+   * @param {Object} params - Parameter object
+   * @param {number} params.locationInterval - Location upload interval in seconds (default: 30)
+   * @param {number} params.heartbeatInterval - Heartbeat interval in seconds (default: 30)
+   * @param {number} params.mediaUploadEnabled - Enable automatic media upload (1=enabled, 0=disabled)
+   * @param {number} params.locationBatchEnabled - Enable location batch upload (1=enabled, 0=disabled)
+   */
+  setParameters(phone, params = {}) {
+    const msg = new JT808Message();
+    msg.messageId = MSG_ID_PARAM_SETTING;
+    msg.terminalPhone = phone;
+    msg.messageSerialNumber = this.getNextSerialNumber();
+
+    // Build parameter body
+    // Format: Parameter ID (1 byte) + Parameter Length (1 byte) + Parameter Value (variable)
+    const buffers = [];
+
+    // Parameter 0x0001: Location upload interval (4 bytes, seconds)
+    if (params.locationInterval !== undefined) {
+      buffers.push(Buffer.from([0x00, 0x01, 0x04])); // ID + Length
+      const intervalBuf = Buffer.alloc(4);
+      intervalBuf.writeUInt32BE(params.locationInterval, 0);
+      buffers.push(intervalBuf);
+    }
+
+    // Parameter 0x0002: Heartbeat interval (4 bytes, seconds)
+    if (params.heartbeatInterval !== undefined) {
+      buffers.push(Buffer.from([0x00, 0x02, 0x04])); // ID + Length
+      const intervalBuf = Buffer.alloc(4);
+      intervalBuf.writeUInt32BE(params.heartbeatInterval, 0);
+      buffers.push(intervalBuf);
+    }
+
+    // Parameter 0x0030: Media upload enabled (1 byte, 0=disabled, 1=enabled)
+    if (params.mediaUploadEnabled !== undefined) {
+      buffers.push(Buffer.from([0x00, 0x30, 0x01])); // ID + Length
+      buffers.push(Buffer.from([params.mediaUploadEnabled ? 1 : 0]));
+    }
+
+    // Parameter 0x0031: Location batch upload enabled (1 byte, 0=disabled, 1=enabled)
+    if (params.locationBatchEnabled !== undefined) {
+      buffers.push(Buffer.from([0x00, 0x31, 0x01])); // ID + Length
+      buffers.push(Buffer.from([params.locationBatchEnabled ? 1 : 0]));
+    }
+
+    if (buffers.length === 0) {
+      throw new Error('At least one parameter must be set');
+    }
+
+    msg.messageBody = Buffer.concat(buffers);
+    this.sendCommand(phone, msg);
+    console.log(`Parameter setting command sent to ${phone}:`, params);
     return msg.messageSerialNumber;
   }
 }

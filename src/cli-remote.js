@@ -261,6 +261,34 @@ class RemoteCLI {
   }
 
   /**
+   * Set device parameters to enable automatic data upload
+   */
+  async setParameters(devicePhone) {
+    const device = await this.getDevice(devicePhone);
+    if (!device) return;
+
+    console.log(`Configuring device ${device} to automatically upload data...`);
+    console.log('Setting parameters:');
+    console.log('  - Location upload interval: 30 seconds');
+    console.log('  - Heartbeat interval: 30 seconds');
+    console.log('  - Media upload: Enabled');
+    console.log('  - Location batch upload: Enabled');
+    
+    try {
+      this.commands.setParameters(device, {
+        locationInterval: 30,      // Upload location every 30 seconds
+        heartbeatInterval: 30,    // Send heartbeat every 30 seconds
+        mediaUploadEnabled: 1,     // Enable automatic media upload
+        locationBatchEnabled: 1    // Enable location batch upload
+      });
+      console.log('Parameters sent successfully.');
+      console.log('Device will now automatically upload location and media data.');
+    } catch (error) {
+      console.error(`Error: ${error.message}`);
+    }
+  }
+
+  /**
    * List media for device
    */
   async listMedia(devicePhone) {
@@ -386,6 +414,11 @@ class RemoteCLI {
         await this.listMedia(mediaPhone);
         break;
 
+      case 'set-params':
+      case 'configure':
+        await this.setParameters(null);
+        break;
+
       case 'help':
         this.showHelp();
         break;
@@ -406,6 +439,7 @@ class RemoteCLI {
     console.log('  delete-media <id1> [id2] ...       Delete media files');
     console.log('  query-location                     Query device location');
     console.log('  list-media [phone]                  List media from device (after query-videos)');
+    console.log('  set-params                         Configure device to auto-upload data (location, media)');
     console.log('  help                               Show this help\n');
     console.log('Examples:');
     console.log('  node src/cli-remote.js register 13800138000 50.30.32.171 7611');

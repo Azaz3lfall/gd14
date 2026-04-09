@@ -18,6 +18,8 @@ export const MSG_ID_LOCATION_QUERY = 0x8201;     // Location Query
 export const MSG_ID_LOCATION_QUERY_RESP = 0x0201; // Location Query Response
 export const MSG_ID_LOCATION_BATCH = 0x0704;      // Location Batch Upload
 export const MSG_ID_LOCATION_BATCH_RESP = 0x8704; // Location Batch Upload Response
+export const MSG_ID_PARAM_SETTING = 0x8103;       // Server Parameter Setting
+export const MSG_ID_PARAM_SETTING_RESP = 0x0104;  // Parameter Setting Response
 
 // Message IDs - Media Features
 export const MSG_ID_MEDIA_UPLOAD = 0x0800;        // Media Upload
