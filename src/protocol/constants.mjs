@@ -21,21 +21,101 @@ export const MSG_ID_LOCATION_BATCH_RESP = 0x8704; // Location Batch Upload Respo
 export const MSG_ID_PARAM_SETTING = 0x8103;       // Server Parameter Setting
 export const MSG_ID_PARAM_SETTING_RESP = 0x0104;  // Parameter Setting Response
 
-// Message IDs - Media Features
-export const MSG_ID_MEDIA_UPLOAD = 0x0800;        // Media Upload
-export const MSG_ID_MEDIA_UPLOAD_RESP = 0x8800;  // Media Upload Response
-export const MSG_ID_MEDIA_QUERY = 0x8801;        // Media Query (Server -> Device)
-export const MSG_ID_MEDIA_QUERY_RESP = 0x0801;   // Media Query Response (Device -> Server)
-export const MSG_ID_MEDIA_DELETE = 0x8802;       // Media Delete (Server -> Device)
-export const MSG_ID_MEDIA_DELETE_RESP = 0x0802;  // Media Delete Response (Device -> Server)
-export const MSG_ID_VIDEO_UPLOAD = 0x9101;        // Video Upload
-export const MSG_ID_AUDIO_UPLOAD = 0x9102;       // Audio Upload
-export const MSG_ID_IMAGE_UPLOAD = 0x9103;       // Image Upload
+// Message IDs - Media Features (JT808)
+export const MSG_ID_MEDIA_UPLOAD = 0x0800;        // Media Upload (device → server)
+export const MSG_ID_MEDIA_UPLOAD_RESP = 0x8800;   // Media Upload Response (server → device)
+export const MSG_ID_MEDIA_QUERY = 0x8801;         // Media Query (server → device)
+export const MSG_ID_MEDIA_QUERY_RESP = 0x0801;    // Media Query Response (device → server)
+export const MSG_ID_MEDIA_DELETE = 0x8802;        // Media Delete (server → device)
+export const MSG_ID_MEDIA_DELETE_RESP = 0x0802;   // Media Delete Response (device → server)
 
-// Media Types
+// Legacy aliases used by client.js (device simulator)
+export const MSG_ID_VIDEO_UPLOAD = 0x9101;
+export const MSG_ID_AUDIO_UPLOAD = 0x9102;
+export const MSG_ID_IMAGE_UPLOAD = 0x9103;
+
+// Message IDs - JT/T 1078 Video Extension (server → device)
+export const MSG_ID_JT1078_REALTIME_REQ = 0x9101;      // Start real-time audio/video
+export const MSG_ID_JT1078_REALTIME_STOP = 0x9102;     // Stop real-time audio/video
+export const MSG_ID_JT1078_PLAYBACK_REQ = 0x9201;      // Playback request
+export const MSG_ID_JT1078_PLAYBACK_CTRL = 0x9202;     // Playback control
+export const MSG_ID_JT1078_RESOURCE_QUERY = 0x9205;    // Query SD card resource list
+export const MSG_ID_JT1078_FILE_UPLOAD_CMD = 0x9206;   // File upload command
+export const MSG_ID_JT1078_FILE_UPLOAD_CTRL = 0x9207;  // File upload control
+
+// Message IDs - JT/T 1078 Video Extension (device → server)
+export const MSG_ID_JT1078_RESOURCE_LIST = 0x1205;     // SD card resource list response
+export const MSG_ID_JT1078_FILE_UPLOAD_DONE = 0x1206;  // File upload complete notification
+export const MSG_ID_JT1078_FILE_UPLOAD_CTRL_RESP = 0x1207; // Upload control response
+
+// Media Types (JT808 0x0800)
 export const MEDIA_TYPE_IMAGE = 0x00;
 export const MEDIA_TYPE_AUDIO = 0x01;
 export const MEDIA_TYPE_VIDEO = 0x02;
+
+// JT1078 Resource Types (for 0x9205 query)
+export const JT1078_RESOURCE_AV = 0x00;       // Audio + Video
+export const JT1078_RESOURCE_AUDIO = 0x01;    // Audio only
+export const JT1078_RESOURCE_VIDEO = 0x02;    // Video only
+export const JT1078_RESOURCE_ALL = 0x03;      // Audio/Video + Images
+
+// Storage Types
+export const STORAGE_PRIMARY = 0x00;   // Primary/internal storage
+export const STORAGE_SD = 0x01;        // SD/memory card
+export const STORAGE_USB = 0x02;       // USB storage
+export const STORAGE_CLOUD = 0x03;     // Cloud storage
+
+// JT1078 Playback methods
+export const PLAYBACK_NORMAL = 0x00;
+export const PLAYBACK_FAST_FORWARD = 0x01;
+export const PLAYBACK_KEY_FRAME = 0x02;
+export const PLAYBACK_SINGLE_FRAME = 0x03;
+export const PLAYBACK_REWIND = 0x04;
+
+// JT1078 Playback speeds
+export const PLAYBACK_SPEED_1X = 0x00;
+export const PLAYBACK_SPEED_2X = 0x01;
+export const PLAYBACK_SPEED_4X = 0x02;
+export const PLAYBACK_SPEED_8X = 0x03;
+export const PLAYBACK_SPEED_16X = 0x04;
+
+// JT1078 Playback/Upload control actions
+export const CTRL_STOP = 0x00;
+export const CTRL_PAUSE = 0x01;
+export const CTRL_RESUME = 0x02;
+export const CTRL_FAST_FORWARD = 0x03;
+export const CTRL_REWIND = 0x04;
+export const CTRL_JUMP_TO_TIME = 0x05;
+
+// JT1078 Logical channels
+export const CHANNEL_1 = 0x01;  // Front camera
+export const CHANNEL_2 = 0x02;  // Rear camera
+export const CHANNEL_3 = 0x03;  // Left camera
+export const CHANNEL_4 = 0x04;  // Right camera
+export const CHANNEL_5 = 0x05;  // Interior/cabin camera
+export const CHANNEL_ALL = 0xFF; // All channels
+
+// Known camera model identifiers (matched against terminalModel in registration)
+export const CAMERA_MODEL_JIMI_JC181 = 'JC181';
+export const CAMERA_MODEL_JIMI_JC400 = 'JC400';
+export const CAMERA_MODEL_JIMI_JC200 = 'JC200';
+export const CAMERA_MODEL_JIMI_JC261 = 'JC261';
+export const CAMERA_MODEL_GENERIC = 'GENERIC';
+
+// Camera capabilities flags
+export const CAP_JT1078 = 0x01;       // Supports JT1078 video extension
+export const CAP_SD_PLAYBACK = 0x02;  // Supports SD card playback
+export const CAP_LIVE_STREAM = 0x04;  // Supports real-time video streaming
+export const CAP_MULTI_CHANNEL = 0x08; // Supports multiple channels
+
+// Known Jimi models and their capabilities
+export const CAMERA_CAPABILITIES = {
+  JC181: CAP_JT1078 | CAP_SD_PLAYBACK | CAP_LIVE_STREAM,
+  JC400: CAP_JT1078 | CAP_SD_PLAYBACK | CAP_LIVE_STREAM | CAP_MULTI_CHANNEL,
+  JC200: CAP_JT1078 | CAP_SD_PLAYBACK | CAP_LIVE_STREAM,
+  JC261: CAP_JT1078 | CAP_SD_PLAYBACK | CAP_LIVE_STREAM | CAP_MULTI_CHANNEL,
+  GENERIC: 0x00,
+};
 
 // Alarm Flags
 export const ALARM_EMERGENCY = 0x0001;

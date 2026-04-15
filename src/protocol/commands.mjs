@@ -6,6 +6,7 @@
 import { JT808Message } from './message.mjs';
 import { GPSLocation } from './gps.mjs';
 import { MediaInfo } from './media.mjs';
+import { JT1078Commands } from './jt1078.mjs';
 import {
   MSG_ID_MEDIA_QUERY,
   MSG_ID_MEDIA_DELETE,
@@ -13,7 +14,12 @@ import {
   MSG_ID_PARAM_SETTING,
   MEDIA_TYPE_VIDEO,
   MEDIA_TYPE_AUDIO,
-  MEDIA_TYPE_IMAGE
+  MEDIA_TYPE_IMAGE,
+  STORAGE_SD,
+  JT1078_RESOURCE_AV,
+  PLAYBACK_NORMAL,
+  PLAYBACK_SPEED_1X,
+  CTRL_STOP,
 } from './constants.mjs';
 
 export class ServerCommands {
@@ -26,10 +32,15 @@ export class ServerCommands {
   }
 
   /**
-   * Register device address for sending commands
+   * Register device for sending commands
+   * @param {string} phone
+   * @param {string} address
+   * @param {number} port
+   * @param {string} protocol  - 'UDP' | 'TCP'
+   * @param {net.Socket} [tcpSocket] - required when protocol === 'TCP'
    */
-  registerDevice(phone, address, port) {
-    this.deviceAddresses.set(phone, { address, port });
+  registerDevice(phone, address, port, protocol = 'UDP', tcpSocket = null) {
+    this.deviceAddresses.set(phone, { address, port, protocol, tcpSocket });
   }
 
   /**
@@ -41,7 +52,7 @@ export class ServerCommands {
   }
 
   /**
-   * Send command to device
+   * Send command to device (supports both UDP and TCP)
    */
   sendCommand(phone, message) {
     const device = this.deviceAddresses.get(phone);
@@ -50,14 +61,18 @@ export class ServerCommands {
     }
 
     const buffer = message.encode();
-    this.socket.send(buffer, device.port, device.address, (err) => {
-      if (err) {
-        console.error(`Error sending command to ${phone}:`, err);
-        throw err;
-      } else {
-        console.log(`Command sent to device ${phone} at ${device.address}:${device.port}`);
-      }
-    });
+
+    if (device.protocol === 'TCP' && device.tcpSocket && !device.tcpSocket.destroyed) {
+      device.tcpSocket.write(buffer, (err) => {
+        if (err) console.error(`[TCP] Error sending command to ${phone}:`, err);
+        else console.log(`[TCP] Command sent to device ${phone} at ${device.address}:${device.port}`);
+      });
+    } else {
+      this.socket.send(buffer, device.port, device.address, (err) => {
+        if (err) console.error(`[UDP] Error sending command to ${phone}:`, err);
+        else console.log(`[UDP] Command sent to device ${phone} at ${device.address}:${device.port}`);
+      });
+    }
   }
 
   /**
@@ -177,6 +192,115 @@ export class ServerCommands {
     this.sendCommand(phone, msg);
     return msg.messageSerialNumber;
   }
+
+  // ─── JT/T 1078 Commands ───────────────────────────────────────────────────
+
+  /**
+   * 0x9101 - Start real-time live stream
+   * @param {string} phone
+   * @param {object} opts - serverIp, tcpPort, udpPort, channelId, dataType, streamType
+   */
+  startLiveStream(phone, opts = {}) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildRealtimeReq(phone, serial, opts);
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] Live stream started for ${phone}, channel=${opts.channelId ?? 1}`);
+    return serial;
+  }
+
+  /**
+   * 0x9102 - Stop real-time live stream
+   * @param {string} phone
+   * @param {number} channelId
+   * @param {number} closeType - 0=close, 1=switch sub-stream
+   */
+  stopLiveStream(phone, channelId = 0xFF, closeType = 0x00) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildRealtimeStop(phone, serial, channelId, closeType);
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] Live stream stopped for ${phone}, channel=${channelId}`);
+    return serial;
+  }
+
+  /**
+   * 0x9201 - Start playback of recorded video via RTP
+   * @param {string} phone
+   * @param {object} opts - serverIp, tcpPort, udpPort, channelId, mediaType, storageType,
+   *                        playbackMode, playbackSpeed, startTime, endTime
+   */
+  startPlayback(phone, opts = {}) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildPlaybackReq(phone, serial, opts);
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] Playback started for ${phone}, channel=${opts.channelId ?? 1}`);
+    return serial;
+  }
+
+  /**
+   * 0x9202 - Control active playback (pause, resume, stop, jump)
+   * @param {string} phone
+   * @param {number} channelId
+   * @param {number} action   - CTRL_* constant
+   * @param {number} speed    - PLAYBACK_SPEED_* constant
+   * @param {Date}   jumpTo   - Target timestamp for CTRL_JUMP_TO_TIME
+   */
+  controlPlayback(phone, channelId = 0x01, action = CTRL_STOP, speed = PLAYBACK_SPEED_1X, jumpTo = null) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildPlaybackCtrl(phone, serial, channelId, action, speed, jumpTo);
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] Playback control sent to ${phone}: action=${action}`);
+    return serial;
+  }
+
+  /**
+   * 0x9205 - Query resource list on SD card
+   * Device responds with 0x1205 containing file list.
+   * @param {string} phone
+   * @param {object} opts - startTime, endTime, channelId, mediaType, storageType, alarmFlag
+   */
+  querySDCardFiles(phone, opts = {}) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildResourceQuery(phone, serial, {
+      storageType: STORAGE_SD,
+      ...opts,
+    });
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] SD card file query sent to ${phone}`);
+    return serial;
+  }
+
+  /**
+   * 0x9206 - Request device to upload a file from SD card
+   * @param {string} phone
+   * @param {object} opts - serverIp, tcpPort, udpPort, channelId, mediaType, storageType,
+   *                        playbackMode, playbackSpeed, startTime, endTime, alarmFlag
+   */
+  requestFileUpload(phone, opts = {}) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildFileUploadCmd(phone, serial, {
+      storageType: STORAGE_SD,
+      ...opts,
+    });
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] File upload requested from ${phone}, channel=${opts.channelId ?? 1}`);
+    return serial;
+  }
+
+  /**
+   * 0x9207 - Control an active file upload (pause/resume/stop)
+   * @param {string} phone
+   * @param {number} uploadMsgSerial - Serial of the original 0x9206 command
+   * @param {number} action          - CTRL_* constant
+   */
+  controlFileUpload(phone, uploadMsgSerial, action = CTRL_STOP) {
+    const serial = this.getNextSerialNumber();
+    const msg = JT1078Commands.buildFileUploadCtrl(phone, serial, uploadMsgSerial, action);
+    this.sendCommand(phone, msg);
+    console.log(`[JT1078] File upload control sent to ${phone}: action=${action}`);
+    return serial;
+  }
+
+  // ─── JT808 Parameter Setting ──────────────────────────────────────────────
 
   /**
    * Set server parameters to configure device behavior

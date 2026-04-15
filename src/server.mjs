@@ -11,6 +11,7 @@ import { DeviceAuth } from './protocol/auth.mjs';
 import { GPSLocation } from './protocol/gps.mjs';
 import { MediaInfo } from './protocol/media.mjs';
 import { ServerCommands } from './protocol/commands.mjs';
+import { JT1078Parser, detectCameraModel } from './protocol/jt1078.mjs';
 import {
   MSG_ID_REGISTER,
   MSG_ID_HEARTBEAT,
@@ -21,11 +22,23 @@ import {
   MSG_ID_MEDIA_QUERY,
   MSG_ID_MEDIA_QUERY_RESP,
   MSG_ID_MEDIA_DELETE,
-  MSG_ID_VIDEO_UPLOAD,
-  MSG_ID_AUDIO_UPLOAD,
-  MSG_ID_IMAGE_UPLOAD,
+  MSG_ID_JT1078_REALTIME_REQ,
+  MSG_ID_JT1078_REALTIME_STOP,
+  MSG_ID_JT1078_PLAYBACK_REQ,
+  MSG_ID_JT1078_PLAYBACK_CTRL,
+  MSG_ID_JT1078_RESOURCE_QUERY,
+  MSG_ID_JT1078_FILE_UPLOAD_CMD,
+  MSG_ID_JT1078_FILE_UPLOAD_CTRL,
+  MSG_ID_JT1078_RESOURCE_LIST,
+  MSG_ID_JT1078_FILE_UPLOAD_DONE,
+  MSG_ID_JT1078_FILE_UPLOAD_CTRL_RESP,
   RESULT_SUCCESS,
-  RESULT_FAILURE
+  RESULT_FAILURE,
+  STORAGE_SD,
+  CTRL_STOP,
+  CTRL_PAUSE,
+  CTRL_RESUME,
+  PLAYBACK_SPEED_1X,
 } from './protocol/constants.mjs';
 import fs from 'fs';
 import path from 'path';
@@ -46,6 +59,21 @@ function log(...args) {
   }
 }
 
+/**
+ * Read and parse JSON body from an HTTP request
+ */
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', chunk => { data += chunk; });
+    req.on('end', () => {
+      try { resolve(data ? JSON.parse(data) : {}); }
+      catch (e) { reject(new Error('Invalid JSON body')); }
+    });
+    req.on('error', reject);
+  });
+}
+
 class JT808Server {
   constructor(port = 7611, apiPort = 7612) {
     this.port = port;
@@ -56,9 +84,12 @@ class JT808Server {
     this.auth = new DeviceAuth();
     this.messageSerialNumber = 0;
     this.mediaStoragePath = path.join(__dirname, '../media');
-    this.deviceAddresses = new Map(); // phone -> {address, port, protocol}
+    this.deviceAddresses = new Map(); // phone -> {address, port, protocol, model, capabilities}
     this.tcpConnections = new Map(); // socket -> {phone, address, port}
     this.deviceResponses = new Map(); // phone -> [{type, data, timestamp}]
+    this.sdCardFiles = new Map();     // phone -> [{channelId, startTime, endTime, fileSize, ...}]
+    this.activeStreams = new Map();   // phone -> {channelId, serial, startedAt}
+    this.activeUploads = new Map();   // phone -> {serial, startedAt, opts}
     
     // Create media storage directory
     if (!fs.existsSync(this.mediaStoragePath)) {
@@ -181,23 +212,24 @@ class JT808Server {
       const message = JT808Message.decode(buffer);
       log(`[DEBUG] Successfully decoded message ID: 0x${message.messageId.toString(16)} (${protocol})`);
       
-      // Register/update device address for sending commands
+      // Register/update device address for sending commands (preserve existing model/capabilities)
+      const existing = this.deviceAddresses.get(message.terminalPhone) || {};
       this.deviceAddresses.set(message.terminalPhone, {
+        ...existing,
         address: rinfo.address,
         port: rinfo.port,
         protocol: protocol,
-        socket: rinfo.socket || null
+        socket: rinfo.socket || null,
+        lastSeen: new Date(),
       });
       
-      // Register for UDP commands (TCP command support can be added later)
+      // Register device for sending commands (both UDP and TCP)
       if (protocol === 'UDP') {
-        this.commands.registerDevice(message.terminalPhone, rinfo.address, rinfo.port);
+        this.commands.registerDevice(message.terminalPhone, rinfo.address, rinfo.port, 'UDP');
       } else if (protocol === 'TCP' && rinfo.socket) {
-        // Store TCP socket for this device
+        this.commands.registerDevice(message.terminalPhone, rinfo.address, rinfo.port, 'TCP', rinfo.socket);
         const conn = this.tcpConnections.get(rinfo.socket);
-        if (conn) {
-          conn.phone = message.terminalPhone;
-        }
+        if (conn) conn.phone = message.terminalPhone;
       }
       
       log(`[${new Date().toISOString()}] Received message from ${message.terminalPhone}:`);
@@ -213,7 +245,9 @@ class JT808Server {
         case MSG_ID_REGISTER:
           response = this.auth.handleRegister(message);
           if (response) {
-            log(`  Device registered: ${message.terminalPhone}`);
+            this._updateDeviceModel(message);
+            const info = this.auth.getDeviceInfo(message.terminalPhone);
+            log(`  Device registered: ${message.terminalPhone} model=${info?.terminalModel} mfr=${info?.manufacturerId}`);
           }
           break;
 
@@ -235,9 +269,6 @@ class JT808Server {
           break;
 
         case MSG_ID_MEDIA_UPLOAD:
-        case MSG_ID_VIDEO_UPLOAD:
-        case MSG_ID_AUDIO_UPLOAD:
-        case MSG_ID_IMAGE_UPLOAD:
           response = await this.handleMediaUpload(message);
           break;
 
@@ -253,8 +284,21 @@ class JT808Server {
           response = await this.handleMediaDelete(message);
           break;
 
+        // ── JT/T 1078 device → server responses ──────────────────────────────
+        case MSG_ID_JT1078_RESOURCE_LIST:
+          await this.handleJT1078ResourceList(message);
+          break;
+
+        case MSG_ID_JT1078_FILE_UPLOAD_DONE:
+          await this.handleJT1078FileUploadDone(message);
+          break;
+
+        case MSG_ID_JT1078_FILE_UPLOAD_CTRL_RESP:
+          await this.handleJT1078FileUploadCtrlResp(message);
+          break;
+
         default:
-          log(`  Unknown message ID: 0x${message.messageId.toString(16)}`);
+          log(`  Unknown message ID: 0x${message.messageId.toString(16).padStart(4, '0')}`);
           break;
       }
 
@@ -520,7 +564,7 @@ class JT808Server {
     const body = message.messageBody;
     const count = body.readUInt16BE(0);
     const mediaIds = [];
-    
+
     for (let i = 0; i < count; i++) {
       mediaIds.push(body.readUInt32BE(2 + i * 4));
     }
@@ -548,6 +592,80 @@ class JT808Server {
       mediaIds,
       results
     );
+  }
+
+  // ─── JT/T 1078 Handlers ───────────────────────────────────────────────────
+
+  /**
+   * Update stored device model from registration info
+   */
+  _updateDeviceModel(message) {
+    const info = this.auth.getDeviceInfo(message.terminalPhone);
+    if (!info) return;
+    const model = detectCameraModel(info.terminalModel, info.manufacturerId);
+    const existing = this.deviceAddresses.get(message.terminalPhone) || {};
+    this.deviceAddresses.set(message.terminalPhone, { ...existing, model, registeredAt: new Date() });
+  }
+
+  /**
+   * 0x1205 - SD card resource list (response to 0x9205 query)
+   */
+  async handleJT1078ResourceList(message) {
+    const parsed = JT1078Parser.parseResourceList(message.messageBody);
+    const phone = message.terminalPhone;
+
+    log(`  [JT1078] SD Card Resource List from ${phone}:`);
+    log(`    Files found: ${parsed.fileCount}`);
+    parsed.files.forEach((f, i) => {
+      log(`    [${i + 1}] ch=${f.channelId} ${f.startTime.toISOString()} -> ${f.endTime.toISOString()} size=${f.fileSize}B alarm=0x${f.alarmFlag.toString(16)}`);
+    });
+
+    // Store file list for API access
+    this.sdCardFiles.set(phone, {
+      files: parsed.files,
+      querySerial: parsed.respSerial,
+      timestamp: new Date(),
+    });
+
+    // Also push into deviceResponses for backward compat
+    this._pushResponse(phone, 'jt1078_resource_list', parsed);
+  }
+
+  /**
+   * 0x1206 - File upload complete notification (response to 0x9206)
+   */
+  async handleJT1078FileUploadDone(message) {
+    const parsed = JT1078Parser.parseFileUploadDone(message.messageBody);
+    const phone = message.terminalPhone;
+
+    const resultStr = parsed?.result === 0 ? 'SUCCESS' : `FAILED(${parsed?.result})`;
+    log(`  [JT1078] File upload complete from ${phone}: serial=${parsed?.uploadMsgSerial} result=${resultStr}`);
+
+    this.activeUploads.delete(phone);
+    this._pushResponse(phone, 'jt1078_file_upload_done', parsed);
+  }
+
+  /**
+   * 0x1207 - File upload control response
+   */
+  async handleJT1078FileUploadCtrlResp(message) {
+    const parsed = JT1078Parser.parseFileUploadCtrlResp(message.messageBody);
+    const phone = message.terminalPhone;
+
+    log(`  [JT1078] File upload control response from ${phone}: serial=${parsed?.uploadMsgSerial} result=${parsed?.result}`);
+    this._pushResponse(phone, 'jt1078_file_upload_ctrl_resp', parsed);
+  }
+
+  /**
+   * Push a response entry for API access
+   */
+  _pushResponse(phone, type, data) {
+    if (!this.deviceResponses.has(phone)) {
+      this.deviceResponses.set(phone, []);
+    }
+    const responses = this.deviceResponses.get(phone);
+    responses.push({ type, data, timestamp: new Date() });
+    if (responses.length > 100) responses.shift();
   }
 
   start() {
@@ -643,18 +761,72 @@ class JT808Server {
     return Array.from(this.deviceAddresses.keys());
   }
 
+  // ─── JT1078 public methods ───────────────────────────────────────────────
+
+  /** Start live stream from device to server RTP endpoint */
+  startLiveStream(phone, opts = {}) {
+    return this.commands.startLiveStream(phone, opts);
+  }
+
+  /** Stop live stream */
+  stopLiveStream(phone, channelId = 0xFF) {
+    return this.commands.stopLiveStream(phone, channelId);
+  }
+
+  /** Start playback of recorded video from device SD card via RTP */
+  startPlayback(phone, opts = {}) {
+    return this.commands.startPlayback(phone, opts);
+  }
+
+  /** Control active playback (pause/resume/stop/jump) */
+  controlPlayback(phone, channelId, action, speed, jumpTo) {
+    return this.commands.controlPlayback(phone, channelId, action, speed, jumpTo);
+  }
+
+  /** Query list of files on device SD card (device responds with 0x1205) */
+  querySDCardFiles(phone, opts = {}) {
+    return this.commands.querySDCardFiles(phone, opts);
+  }
+
+  /** Request device to upload file from SD card */
+  requestFileUpload(phone, opts = {}) {
+    const serial = this.commands.requestFileUpload(phone, opts);
+    this.activeUploads.set(phone, { serial, startedAt: new Date(), opts });
+    return serial;
+  }
+
+  /** Pause/resume/stop an active file upload */
+  controlFileUpload(phone, uploadMsgSerial, action) {
+    return this.commands.controlFileUpload(phone, uploadMsgSerial, action);
+  }
+
+  /** Get cached SD card file list for a device */
+  getSDCardFiles(phone) {
+    return this.sdCardFiles.get(phone) || null;
+  }
+
+  // ─── Device info ─────────────────────────────────────────────────────────
+
   /**
-   * Get detailed device information
-   * @returns {Array} Array of device objects with phone, address, port, protocol
+   * Get detailed device information including model
+   * @returns {Array} Array of device objects with phone, address, port, protocol, model
    */
   getDeviceDetails() {
     const devices = [];
     for (const [phone, info] of this.deviceAddresses.entries()) {
+      const regInfo = this.auth.getDeviceInfo(phone);
       devices.push({
-        phone: phone,
+        phone,
         address: info.address,
         port: info.port,
-        protocol: info.protocol
+        protocol: info.protocol,
+        model: info.model || 'UNKNOWN',
+        lastSeen: info.lastSeen,
+        registeredAt: info.registeredAt,
+        manufacturerId: regInfo?.manufacturerId,
+        terminalModel: regInfo?.terminalModel,
+        terminalId: regInfo?.terminalId,
+        licensePlate: regInfo?.licensePlate,
       });
     }
     return devices;
@@ -664,7 +836,7 @@ class JT808Server {
    * Setup HTTP API for remote CLI access
    */
   setupAPI() {
-    this.apiServer = http.createServer((req, res) => {
+    this.apiServer = http.createServer(async (req, res) => {
       // Enable CORS
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -686,30 +858,6 @@ class JT808Server {
           const devices = this.getDeviceDetails();
           res.writeHead(200);
           res.end(JSON.stringify({ success: true, devices: devices }));
-        } else if (pathname === '/api/device' && req.method === 'GET') {
-          // Get specific device
-          const phone = url.searchParams.get('phone');
-          if (!phone) {
-            res.writeHead(400);
-            res.end(JSON.stringify({ success: false, error: 'Phone parameter required' }));
-            return;
-          }
-          const device = this.deviceAddresses.get(phone);
-          if (!device) {
-            res.writeHead(404);
-            res.end(JSON.stringify({ success: false, error: 'Device not found' }));
-            return;
-          }
-          res.writeHead(200);
-          res.end(JSON.stringify({
-            success: true,
-            device: {
-              phone: phone,
-              address: device.address,
-              port: device.port,
-              protocol: device.protocol
-            }
-          }));
         } else if (pathname === '/api/responses' && req.method === 'GET') {
           // Get device responses
           const phone = url.searchParams.get('phone');
@@ -744,10 +892,107 @@ class JT808Server {
           }
           res.writeHead(200);
           res.end(JSON.stringify({ success: true, phone: phone, media: mediaResponse.data, timestamp: mediaResponse.timestamp }));
+        } else if (pathname === '/api/device' && req.method === 'GET') {
+          const phone = url.searchParams.get('phone');
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const device = this.deviceAddresses.get(phone);
+          if (!device) { res.writeHead(404); res.end(JSON.stringify({ success: false, error: 'Device not found' })); return; }
+          const regInfo = this.auth.getDeviceInfo(phone);
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, device: { phone, ...device, ...regInfo } }));
+
+        // ── JT1078 endpoints ─────────────────────────────────────────────────
+
+        } else if (pathname === '/api/jt1078/sd-files' && req.method === 'GET') {
+          // Get cached SD card file list
+          const phone = url.searchParams.get('phone');
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const cached = this.getSDCardFiles(phone);
+          if (!cached) { res.writeHead(404); res.end(JSON.stringify({ success: false, error: 'No SD file list. Send query-sd-files first.' })); return; }
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, ...cached }));
+
+        } else if (pathname === '/api/jt1078/query-sd-files' && req.method === 'POST') {
+          // 0x9205 - Trigger SD card file query
+          const body = await readBody(req);
+          const { phone, channelId, startTime, endTime, mediaType, storageType } = body;
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const serial = this.querySDCardFiles(phone, {
+            channelId: channelId ?? 0xFF,
+            startTime: startTime ? new Date(startTime) : undefined,
+            endTime: endTime ? new Date(endTime) : undefined,
+            mediaType,
+            storageType,
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, serial, message: 'SD file query sent. Poll /api/jt1078/sd-files for results.' }));
+
+        } else if (pathname === '/api/jt1078/live' && req.method === 'POST') {
+          // 0x9101/0x9102 - Start or stop live stream
+          const body = await readBody(req);
+          const { phone, action, channelId, serverIp, tcpPort, udpPort, dataType, streamType } = body;
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          let serial;
+          if (action === 'stop') {
+            serial = this.stopLiveStream(phone, channelId ?? 0xFF);
+          } else {
+            serial = this.startLiveStream(phone, { channelId, serverIp, tcpPort, udpPort, dataType, streamType });
+          }
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, action: action || 'start', serial }));
+
+        } else if (pathname === '/api/jt1078/playback' && req.method === 'POST') {
+          // 0x9201 - Start playback (stream recorded video to server via RTP)
+          const body = await readBody(req);
+          const { phone, channelId, serverIp, tcpPort, udpPort, mediaType, storageType,
+                  playbackMode, playbackSpeed, startTime, endTime } = body;
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const serial = this.startPlayback(phone, {
+            channelId, serverIp, tcpPort, udpPort, mediaType, storageType,
+            playbackMode, playbackSpeed,
+            startTime: startTime ? new Date(startTime) : undefined,
+            endTime: endTime ? new Date(endTime) : undefined,
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, serial, message: 'Playback started. Device will stream to specified RTP endpoint.' }));
+
+        } else if (pathname === '/api/jt1078/playback-ctrl' && req.method === 'POST') {
+          // 0x9202 - Control playback
+          const body = await readBody(req);
+          const { phone, channelId, action, speed, jumpTo } = body;
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const serial = this.controlPlayback(phone, channelId ?? 0x01, action ?? CTRL_STOP, speed ?? PLAYBACK_SPEED_1X, jumpTo ? new Date(jumpTo) : null);
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, serial }));
+
+        } else if (pathname === '/api/jt1078/upload-file' && req.method === 'POST') {
+          // 0x9206 - Request SD card file upload
+          const body = await readBody(req);
+          const { phone, channelId, serverIp, tcpPort, udpPort, mediaType, storageType,
+                  playbackMode, playbackSpeed, startTime, endTime, alarmFlag } = body;
+          if (!phone) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone required' })); return; }
+          const serial = this.requestFileUpload(phone, {
+            channelId, serverIp, tcpPort, udpPort, mediaType, storageType,
+            playbackMode, playbackSpeed, alarmFlag,
+            startTime: startTime ? new Date(startTime) : undefined,
+            endTime: endTime ? new Date(endTime) : undefined,
+          });
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, serial, message: 'File upload requested. Device will upload file.' }));
+
+        } else if (pathname === '/api/jt1078/upload-ctrl' && req.method === 'POST') {
+          // 0x9207 - Control file upload (pause/resume/stop)
+          const body = await readBody(req);
+          const { phone, uploadMsgSerial, action } = body;
+          if (!phone || uploadMsgSerial === undefined) { res.writeHead(400); res.end(JSON.stringify({ success: false, error: 'Phone and uploadMsgSerial required' })); return; }
+          const serial = this.controlFileUpload(phone, uploadMsgSerial, action ?? CTRL_STOP);
+          res.writeHead(200);
+          res.end(JSON.stringify({ success: true, phone, serial }));
+
         } else if (pathname === '/api/health' && req.method === 'GET') {
-          // Health check
           res.writeHead(200);
           res.end(JSON.stringify({ success: true, status: 'running', port: this.port }));
+
         } else {
           res.writeHead(404);
           res.end(JSON.stringify({ success: false, error: 'Not found' }));
